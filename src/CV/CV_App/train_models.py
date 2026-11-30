@@ -78,10 +78,10 @@ def build(name):
         else:                 # "tf" mode: scale to -1..1
             x = layers.Rescaling(2.0, offset=-1.0)(x)
         x = base(x, training=False)
-        x = layers.GlobalAveragePooling2D()(x)
-        x = layers.BatchNormalization()(x)
-        x = layers.Dropout(0.4)(x)
-        out = layers.Dense(len(CLASSES), activation="softmax")(x)
+        x = layers.GlobalAveragePooling2D(name="gap")(x)
+        x = layers.BatchNormalization(name="head_bn")(x)
+        x = layers.Dropout(0.4, name="head_drop")(x)
+        out = layers.Dense(len(CLASSES), activation="softmax", name="head_out")(x)
         return models.Model(inp, out)
 
     app = tf.keras.applications
@@ -129,6 +129,34 @@ def build(name):
     return model
 
 
+TRANSFER = {"vgg19", "inception", "resnet"}
+
+
+def train_head_fast(model, xtr, ytr, xte, yte, batch, epochs):
+    """Frozen-base transfer learning, CPU friendly: run the pretrained base once
+    to get features, train only the small head on them, then copy the head
+    weights back into the full model (so the saved file is a normal model)."""
+    import tensorflow as tf
+    from tensorflow.keras import layers, models
+    feat = tf.keras.Model(model.input, model.get_layer("gap").output)
+    print("extracting features ...")
+    ftr = feat.predict(xtr, batch_size=batch, verbose=2)
+    fte = feat.predict(xte, batch_size=batch, verbose=2)
+    head = models.Sequential([
+        layers.Input((ftr.shape[1],)),
+        layers.BatchNormalization(), layers.Dropout(0.4),
+        layers.Dense(len(CLASSES), activation="softmax"),
+    ])
+    head.compile(optimizer=tf.keras.optimizers.Adam(1e-3),
+                 loss="sparse_categorical_crossentropy", metrics=["accuracy"])
+    head.fit(ftr, ytr, validation_data=(fte, yte), epochs=epochs, batch_size=128,
+             verbose=2, callbacks=[tf.keras.callbacks.EarlyStopping(
+                 monitor="val_accuracy", patience=6, restore_best_weights=True)])
+    for name, layer in zip(["head_bn", "head_drop", "head_out"], head.layers):
+        model.get_layer(name).set_weights(layer.get_weights())
+    return float(head.evaluate(fte, yte, verbose=0)[1]), np.argmax(head.predict(fte, verbose=0), 1)
+
+
 META = {  # key -> (display name, file name)
     "cnn": ("Custom CNN", "custom_cnn.keras"),
     "alexnet": ("AlexNet", "alexnet.keras"),
@@ -155,6 +183,10 @@ def main():
                     choices=list(META))
     ap.add_argument("--epochs", type=int, default=10)
     ap.add_argument("--batch", type=int, default=64)
+    ap.add_argument("--head-epochs", type=int, default=40,
+                    help="epochs for the head of pretrained models (fast mode)")
+    ap.add_argument("--finetune", action="store_true",
+                    help="train pretrained models end-to-end with augmentation (slow on CPU)")
     ap.add_argument("--limit", type=int, default=None,
                     help="max images per class (quick experiments)")
     args = ap.parse_args()
@@ -173,13 +205,24 @@ def main():
         path = MODELS_DIR / file
         color = "bgr" if key == "vgg19" else "rgb"     # VGG weights expect BGR
         xtr, xte = (x_train[..., ::-1], x_test[..., ::-1]) if color == "bgr" else (x_train, x_test)
-        model.fit(xtr, y_train, validation_data=(xte, y_test),
-                  epochs=args.epochs, batch_size=args.batch,
-                  callbacks=[tf.keras.callbacks.ModelCheckpoint(
-                      str(path), monitor="val_accuracy", save_best_only=True, verbose=1),
-                      tf.keras.callbacks.EarlyStopping(
-                      monitor="val_accuracy", patience=4, restore_best_weights=True)])
-        _, acc = model.evaluate(xte, y_test, verbose=0)
+        if key in TRANSFER and not args.finetune:
+            acc, head_pred = train_head_fast(model, xtr, y_train, xte, y_test,
+                                             args.batch, args.head_epochs)
+            model.save(path)
+            # sanity check: the full saved model must agree with the head
+            chk = tf.keras.models.load_model(str(path), compile=False)
+            idx = np.random.default_rng(0).choice(len(xte), min(300, len(xte)), replace=False)
+            full_pred = np.argmax(chk.predict(xte[idx], verbose=0), 1)
+            print(f"saved model agrees with trained head on "
+                  f"{np.mean(full_pred == head_pred[idx]) * 100:.1f}% of {len(idx)} test images")
+        else:
+            model.fit(xtr, y_train, validation_data=(xte, y_test),
+                      epochs=args.epochs, batch_size=args.batch, verbose=2,
+                      callbacks=[tf.keras.callbacks.ModelCheckpoint(
+                          str(path), monitor="val_accuracy", save_best_only=True, verbose=1),
+                          tf.keras.callbacks.EarlyStopping(
+                          monitor="val_accuracy", patience=4, restore_best_weights=True)])
+            _, acc = model.evaluate(xte, y_test, verbose=0)
         update_config(display, file, float(acc), color)
         print(f"{display}: val accuracy = {acc:.4f}  -> saved {path.name}")
 

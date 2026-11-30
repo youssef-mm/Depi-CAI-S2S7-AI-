@@ -1,0 +1,2 @@
+src/CV/CV_App/models/*.keras filter=lfs diff=lfs merge=lfs -text
+src/CV/CV_App/models/*.h5 filter=lfs diff=lfs merge=lfs -text

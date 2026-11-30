@@ -26,6 +26,20 @@ from pathlib import Path
 
 import cv2
 import numpy as np
+
+# TensorFlow MUST be imported before PyQt5 on Windows: PyQt5 ships its own
+# MSVC runtime DLLs, and if they load first TensorFlow fails with
+# "DLL load failed while importing _pywrap_tensorflow_internal".
+os.environ.setdefault("TF_CPP_MIN_LOG_LEVEL", "2")
+# oneDNN makes single-image inference pathologically slow on some CPUs
+# (VGG-19: ~75 s per image with it, ~0.1 s without), so turn it off.
+os.environ.setdefault("TF_ENABLE_ONEDNN_OPTS", "0")
+try:
+    from tensorflow.keras.models import load_model
+    TF_ERROR = None
+except Exception as _e:  # noqa: BLE001 - app still opens, Predict shows the error
+    load_model, TF_ERROR = None, f"{type(_e).__name__}: {_e}"
+
 from PyQt5 import uic
 from PyQt5.QtCore import Qt, QThread, pyqtSignal
 from PyQt5.QtGui import QImage, QPixmap
@@ -64,6 +78,7 @@ class ModelRegistry:
         self.models_dir = Path(models_dir)
         self.classes = list(DEFAULT_CLASSES)
         self.specs = []
+        self.ensemble_power = 1.0     # weights are raised to this power
         self._cache = {}
         self._load_config(Path(config_file))
 
@@ -73,6 +88,7 @@ class ModelRegistry:
         if config_file.exists():
             cfg = json.loads(config_file.read_text(encoding="utf-8"))
             self.classes = cfg.get("classes", self.classes)
+            self.ensemble_power = float(cfg.get("ensemble_power", 1.0))
             for m in cfg.get("models", []):
                 path = self.models_dir / m["file"]
                 known.add(path.resolve())
@@ -102,11 +118,9 @@ class ModelRegistry:
     # ---- loading / inference ---------------------------------------------- #
     def _model(self, spec):
         if spec.name not in self._cache:
-            try:
-                from tensorflow.keras.models import load_model
-            except ImportError as e:
-                raise RuntimeError(
-                    "TensorFlow is not installed.\nRun:  pip install tensorflow") from e
+            if load_model is None:
+                raise RuntimeError("TensorFlow could not be loaded "
+                                   "(pip install tensorflow):\n" + str(TF_ERROR)[:500])
             model = load_model(str(spec.path), compile=False)
             if spec.input_size is None:
                 h, w = model.input_shape[1:3]
@@ -117,7 +131,7 @@ class ModelRegistry:
     @staticmethod
     def preprocess(spec, bgr_image):
         w, h = spec.input_size
-        img = cv2.resize(bgr_image, (int(w), int(h)), interpolation=cv2.INTER_AREA)
+        img = cv2.resize(bgr_image, (int(w), int(h)))   # same as training
         if spec.color == "rgb":
             img = cv2.cvtColor(img, cv2.COLOR_BGR2RGB)
         img = img.astype("float32") / spec.scale
@@ -134,7 +148,8 @@ class ModelRegistry:
         return probs
 
     def predict_ensemble(self, bgr_image):
-        """Weighted soft voting: average of each model's probability vector."""
+        """Weighted soft voting: average of each model's probability vector,
+        weight = accuracy ** ensemble_power (stronger models count more)."""
         votes, total, weights = [], None, 0.0
         for spec in self.specs:
             try:
@@ -143,8 +158,9 @@ class ModelRegistry:
                 votes.append((spec.name, None, str(e)))
                 continue
             votes.append((spec.name, probs, None))
-            total = probs * spec.weight if total is None else total + probs * spec.weight
-            weights += spec.weight
+            wt = spec.weight ** self.ensemble_power
+            total = probs * wt if total is None else total + probs * wt
+            weights += wt
         if total is None:
             raise RuntimeError("No compatible model could be used for the ensemble.")
         return total / weights, votes

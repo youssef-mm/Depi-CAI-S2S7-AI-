@@ -1,11 +1,57 @@
 {
-  "classes": ["buildings", "forest", "glacier", "mountain", "sea", "street"],
+  "classes": [
+    "buildings",
+    "forest",
+    "glacier",
+    "mountain",
+    "sea",
+    "street"
+  ],
+  "ensemble_power": 4,
   "models": [
-    {"name": "Custom CNN (notebook)", "file": "best_model.h5",       "input_size": [100, 100], "color": "rgb", "scale": 1.0,   "weight": 0.874},
-    {"name": "Custom CNN",            "file": "custom_cnn.keras",    "input_size": [100, 100], "color": "rgb", "scale": 255.0, "weight": 1.0},
-    {"name": "AlexNet",               "file": "alexnet.keras",       "input_size": [100, 100], "color": "rgb", "scale": 255.0, "weight": 1.0},
-    {"name": "VGG-19",                "file": "vgg19.keras",         "input_size": [100, 100], "color": "bgr", "scale": 255.0, "weight": 1.0},
-    {"name": "Inception-V3",          "file": "inception_v3.keras",  "input_size": [100, 100], "color": "rgb", "scale": 255.0, "weight": 1.0},
-    {"name": "ResNet152V2",           "file": "resnet152v2.keras",   "input_size": [100, 100], "color": "rgb", "scale": 255.0, "weight": 1.0}
+    {
+      "name": "Inception-V3",
+      "file": "inception_v3.keras",
+      "input_size": [
+        100,
+        100
+      ],
+      "color": "rgb",
+      "scale": 255.0,
+      "weight": 0.806
+    },
+    {
+      "name": "VGG-19",
+      "file": "vgg19.keras",
+      "input_size": [
+        100,
+        100
+      ],
+      "color": "bgr",
+      "scale": 255.0,
+      "weight": 0.9013
+    },
+    {
+      "name": "AlexNet",
+      "file": "alexnet.keras",
+      "input_size": [
+        100,
+        100
+      ],
+      "color": "rgb",
+      "scale": 255.0,
+      "weight": 0.7133
+    },
+    {
+      "name": "Custom CNN",
+      "file": "custom_cnn.keras",
+      "input_size": [
+        100,
+        100
+      ],
+      "color": "rgb",
+      "scale": 255.0,
+      "weight": 0.7567
+    }
   ]
 }
